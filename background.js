@@ -107,8 +107,37 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     
     // Update rules to re-block the site
     await updateBlockingRules();
+
+    // rules only apply to new navigations, so kick out tabs that are already open
+    await bootOpenTabs(domain);
   }
 });
+
+// send open tabs on a re-blocked domain (or its subdomains) to the blocked page
+async function bootOpenTabs(domain) {
+  const { blockedSites, isEnabled } = await chrome.storage.sync.get(['blockedSites', 'isEnabled']);
+  if (isEnabled === false) return;
+
+  const site = (blockedSites || []).find(s => extractDomain(s) === domain);
+  if (!site) return;
+
+  const blockedUrl = chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`);
+
+  try {
+    // "*.domain" in a match pattern covers the bare domain and every subdomain
+    const tabs = await chrome.tabs.query({ url: `*://*.${domain}/*` });
+    for (const tab of tabs) {
+      try {
+        await chrome.tabs.update(tab.id, { url: blockedUrl });
+      } catch (e) {
+        logger.warn('Could not boot tab', tab.id, e);
+      }
+    }
+    logger.log(`Booted ${tabs.length} open tab(s) off ${domain}`);
+  } catch (e) {
+    logger.error('Failed to query tabs for', domain, e);
+  }
+}
 
 // Update declarative net request rules
 async function updateBlockingRules() {
