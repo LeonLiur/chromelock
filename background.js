@@ -140,6 +140,27 @@ async function bootOpenTabs(domain) {
   }
 }
 
+// fallback for navigations the dnr rules never see: sites with a service worker (like x.com)
+// can serve pages without a network request, and spa route changes never make one
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (!changeInfo.url || !/^https?:/.test(changeInfo.url)) return;
+
+  const { blockedSites, isEnabled, temporaryUnblocks } = await chrome.storage.sync.get(['blockedSites', 'isEnabled', 'temporaryUnblocks']);
+  if (isEnabled === false) return;
+
+  const host = new URL(changeInfo.url).hostname;
+  const site = (blockedSites || []).find(s => host === s || host.endsWith(`.${s}`));
+  if (!site || isTemporarilyUnblocked(site, temporaryUnblocks)) return;
+
+  logger.log('Rules missed a blocked navigation, redirecting tab:', changeInfo.url);
+  const blockedUrl = chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`);
+  try {
+    await chrome.tabs.update(tabId, { url: `${blockedUrl}#${changeInfo.url}` });
+  } catch (e) {
+    logger.warn('Could not redirect tab', tabId, e);
+  }
+});
+
 // Update declarative net request rules
 async function updateBlockingRules() {
   logger.log('updateBlockingRules called');
