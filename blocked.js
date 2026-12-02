@@ -5,6 +5,22 @@ let blockedSite = urlParams.get('site') || 'this site';
 // Store original blocked site for form submission
 const originalBlockedSite = blockedSite;
 
+// the exact page the user was trying to open, passed in the hash by the blocking rule.
+// only trusted if it is an http(s) url on the blocked site, since any page can link here
+function getReturnUrl() {
+  try {
+    const url = new URL(window.location.hash.slice(1));
+    const host = url.hostname;
+    const onSite = host === originalBlockedSite || host.endsWith(`.${originalBlockedSite}`);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && onSite) {
+      return url.href;
+    }
+  } catch (e) {
+    // no hash or not a valid url
+  }
+  return null;
+}
+
 if (blockedSite !== 'this site') {
   document.getElementById('blockedSiteText').textContent = 
     `${blockedSite} has been blocked by ChromeLock to help you stay focused and productive.`;
@@ -57,7 +73,8 @@ document.getElementById('unblockForm').addEventListener('submit', async (e) => {
     if (response && response.success) {
       // Wait for rules to update, then redirect
       // Use window.location.replace to avoid adding to history
-      let redirectUrl = originalBlockedSite;
+      // fall back to the site's homepage if the original page is unknown
+      let redirectUrl = getReturnUrl() || originalBlockedSite;
       if (!redirectUrl.startsWith('http://') && !redirectUrl.startsWith('https://')) {
         redirectUrl = `https://${redirectUrl}`;
       }

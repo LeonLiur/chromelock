@@ -128,7 +128,8 @@ async function bootOpenTabs(domain) {
     const tabs = await chrome.tabs.query({ url: `*://*.${domain}/*` });
     for (const tab of tabs) {
       try {
-        await chrome.tabs.update(tab.id, { url: blockedUrl });
+        // same hash format as the blocking rule so an unblock returns to this page
+        await chrome.tabs.update(tab.id, { url: `${blockedUrl}#${tab.url}` });
       } catch (e) {
         logger.warn('Could not boot tab', tab.id, e);
       }
@@ -163,6 +164,12 @@ function extractDomain(url) {
   } catch (e) {
     return url ? url.toLowerCase().trim() : '';
   }
+}
+
+// regex that matches a whole http(s) url on the site or any of its subdomains
+function siteRegexFilter(site) {
+  const escaped = site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return `^https?://([^/:]+\\.)?${escaped}(:[0-9]+)?(/.*)?$`;
 }
 
 // Check if a domain is temporarily unblocked (handles www variants)
@@ -309,59 +316,24 @@ async function updateBlockingRulesWithState(isEnabled, blockedSites) {
   
   // Default to enabled if undefined/null
   // Create rules for blocked sites (excluding temporarily unblocked)
-  // We need THREE patterns per site:
-  // 1. *://site.com/* (root domain)
-  // 2. *://*.site.com/* (any subdomain)
-  // 3. *://www.site.com/* (www subdomain specifically)
-  
+  // one regex rule per site covers the bare domain and every subdomain (www included)
+
   const allRules = [];
   let ruleId = 1;
-  
+
   sitesToBlock.forEach((site) => {
-    // Rule for root domain: *://youtube.com/*
+    // \0 is the full url that matched, put in the hash so the blocked page can send the user back to it
     allRules.push({
       id: ruleId++,
       priority: 1,
       action: {
         type: 'redirect',
         redirect: {
-          url: chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`)
+          regexSubstitution: chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`) + '#\\0'
         }
       },
       condition: {
-        urlFilter: `*://${site}/*`,
-        resourceTypes: ['main_frame']
-      }
-    });
-    
-    // Rule for any subdomain: *://*.youtube.com/*
-    allRules.push({
-      id: ruleId++,
-      priority: 1,
-      action: {
-        type: 'redirect',
-        redirect: {
-          url: chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`)
-        }
-      },
-      condition: {
-        urlFilter: `*://*.${site}/*`,
-        resourceTypes: ['main_frame']
-      }
-    });
-    
-    // Rule for www subdomain: *://www.youtube.com/*
-    allRules.push({
-      id: ruleId++,
-      priority: 1,
-      action: {
-        type: 'redirect',
-        redirect: {
-          url: chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(site)}`)
-        }
-      },
-      condition: {
-        urlFilter: `*://www.${site}/*`,
+        regexFilter: siteRegexFilter(site),
         resourceTypes: ['main_frame']
       }
     });
@@ -475,19 +447,14 @@ async function handleTemporaryUnblock(request) {
   logger.log('Current rules after unblock:', currentRules.length);
   
   // Check if the site is still in any rules
-  const siteInRules = currentRules.some(rule => {
-    const urlFilter = rule.condition?.urlFilter || '';
-    const normalizedFilter = extractDomain(urlFilter.replace(/\*/g, '').replace(/^.*:\/\//, '').replace(/\/.*$/, ''));
-    const normalizedDomain = extractDomain(domain);
-    return normalizedFilter === normalizedDomain || urlFilter.includes(normalizedDomain);
-  });
-  
+  const siteInRules = currentRules.some(rule => rule.condition?.regexFilter === siteRegexFilter(domain));
+
   logger.log(`Site "${domain}" is in rules:`, siteInRules);
   if (siteInRules) {
     logger.error('ERROR: Site is still in blocking rules after temporary unblock!');
     logger.log('All current rules:', currentRules.map(r => ({
       id: r.id,
-      urlFilter: r.condition?.urlFilter
+      regexFilter: r.condition?.regexFilter
     })));
   } else {
     logger.log('SUCCESS: Site is NOT in blocking rules - temporary unblock worked!');
